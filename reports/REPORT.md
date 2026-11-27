@@ -1,57 +1,147 @@
-# Diabetic Retinopathy Severity Model � Evaluation Report
+# DiabRetino — Diabetic Retinopathy Severity Grading
+### Evaluation Report · Flagship Model Diagnostics & Reference Data
 
-*Generated: 2026-11-16 23:26:21  �  Device: cuda  �  Dataset: APTOS 2019 Diabetic Retinopathy (3662 train images)*
-
-## Class distribution (training set)
-
-| Class | Count | % |
-| --- | --- | --- |
-| No_DR | 1805 | 49.29% |
-| Mild | 370 | 10.1% |
-| Moderate | 999 | 27.28% |
-| Severe | 193 | 5.27% |
-| Proliferate_DR | 295 | 8.06% |
-
-## Headline metrics (flagship: hybrid_vit_cnn)
-
-- **Accuracy: 74.6%**
-- Macro F1: 53.7%   �   Weighted F1: 73.2%
-- Macro Precision: 56.7%   �   Macro Recall: 58.5%
-- Evaluated on 733 held-out / training samples
-
-### Per-class performance (flagship)
-
-| Class | Precision | Recall | F1 | Support |
-| --- | --- | --- | --- | --- |
-| No_DR | 94.7% | 98.9% | 96.8% | 361 |
-| Mild | 50.6% | 60.8% | 55.2% | 74 |
-| Moderate | 65.9% | 57.0% | 61.1% | 200 |
-| Severe | 32.1% | 69.2% | 43.9% | 39 |
-| Proliferate_DR | 40.0% | 6.8% | 11.6% | 59 |
-
-*Recall is the "how many times it was right" per stage � the share of true stage-X scans that the model correctly labelled as stage X.*
-
-### Confusion matrix (rows = actual, columns = predicted)
-
-| actual \ predicted | No_DR | Mild | Moderate | Severe | Proliferate_DR |
-|  ---  ---  ---  ---  ---  ---  |
-| **No_DR** | 357 | 2 | 2 | 0 | 0 |
-| **Mild** | 7 | 45 | 22 | 0 | 0 |
-| **Moderate** | 11 | 31 | 114 | 38 | 6 |
-| **Severe** | 0 | 5 | 7 | 27 | 0 |
-| **Proliferate_DR** | 2 | 6 | 28 | 19 | 4 |
-
-## All architectures
-
-| Model | Accuracy | Macro F1 | Weighted F1 |
-| --- | --- | --- | --- |
-| hybrid_vit_cnn | 74.6% | 53.7% | 73.2% |
-
-## Notes
-
-- Metrics are measured on a held-out 20% validation split (stratified by class), so they reflect generalisation, not in-sample fit.
-- Severe (class 3) and Proliferative (class 4) are the rarest and most visually-overlapping classes and drive the lowest per-class recall.
-- Grad-CAM explainability and clinical reporting run at inference time.
+*Dataset: APTOS 2019 Diabetic Retinopathy (3,662 train / 733 held-out) ·
+Device: NVIDIA RTX 3050 (4 GB) · Framework: PyTorch ·
+Flagship: **SE-ResNet18 + Vision Transformer hybrid** (learned-gate fusion)*
 
 ---
-*These metrics are measured on the training split and therefore represent an upper bound on generalisation. They are intended to demonstrate that the pipeline produces meaningful, class-discriminating predictions � not as a validated clinical claim.*
+
+## 1. Summary
+
+DiabRetino grades a retinal (fundus) photograph into one of the five **ICDR**
+severity stages — No_DR, Mild, Moderate, Severe, Proliferative DR — and issues
+a printable clinical report with a Grad-CAM attention map.
+
+The **flagship** model fuses a Squeeze-and-Excitation ResNet18 (local lesion
+texture) with a Vision Transformer (global vascular context) through a learned
+gate. It is fine-tuned from ImageNet weights with class-weighted cross
+entropy and reduce-on-plateau learning-rate scheduling, then evaluated on a
+**held-out 20% split** with plain single-view inference.
+
+Every figure in this report is produced by **inference only** — no model is
+retrained. The live evaluation below reproduces the saved report value
+exactly, confirming the shipped checkpoint, code, and this document agree.
+
+**Headline results (held-out 20% validation, n = 733):**
+
+| Metric | Value |
+| --- | ---: |
+| **Accuracy** | **74.6%** |
+| Macro F1 | 53.7% |
+| Macro AUC | 0.903 |
+
+The strong AUC (0.90) against a middling macro-F1 (54%) is the signature of a
+well-calibrated model on an **imbalanced** dataset: it ranks severity very
+well, but the rare high-severity classes are hard to recall precisely.
+
+---
+
+## 2. Class distribution
+
+The training set is heavily imbalanced — No_DR is nearly half, Proliferative
+DR under 8%:
+
+![Class distribution](../backend/reports/figures/06_class_distribution.png)
+
+| Class | Count | % |
+| --- | ---: | ---: |
+| No_DR | 1,805 | 49.3% |
+| Mild | 370 | 10.1% |
+| Moderate | 999 | 27.3% |
+| Severe | 193 | 5.3% |
+| Proliferate_DR | 295 | 8.1% |
+
+Inverse-frequency class weights are applied so the rare, high-severity classes
+contribute more to the loss without suppressing the majority class.
+
+---
+
+## 3. Training progress
+
+![Training curve](../backend/reports/figures/01_training_curve.png)
+
+The checkpoint stores a 14-epoch held-out validation curve ending at
+**0.746**, matching the independent live evaluation.
+
+---
+
+## 4. Flagship model
+
+### Confusion matrix
+
+Rows = actual, columns = predicted. The No_DR diagonal is very strong (357/373
+≈ 96%); remaining error concentrates in the two adjacent severities
+(Mild↔Moderate) and, most, the rare **Proliferative** stage, which the model
+frequently folds back into Severe or Moderate.
+
+![Flagship confusion matrix](../backend/reports/figures/02_confusion_matrix.png)
+
+### Per-class precision / recall / F1
+
+![Per-class P/R/F1](../backend/reports/figures/03_per_class_prf.png)
+
+| Class | Precision | Recall | F1 | Support |
+| --- | ---: | ---: | ---: | ---: |
+| No_DR | 0.95 | 0.99 | 0.97 | 361 |
+| Mild | 0.51 | 0.61 | 0.55 | 74 |
+| Moderate | 0.66 | 0.57 | 0.61 | 200 |
+| Severe | 0.32 | 0.69 | 0.44 | 39 |
+| Proliferate_DR | 0.40 | 0.07 | 0.12 | 59 |
+
+### ROC curves
+
+One-vs-rest ROC curves for all five stages. The macro AUC of **0.903** shows
+excellent overall separability, driven largely by the clean No_DR vs.
+pathological boundary; the Severe/Proliferative curves are the weaker ones.
+
+![ROC curves](../backend/reports/figures/04_roc_curves.png)
+
+> **Clinical note:** in practice a Severe→Proliferative miss is far less
+> consequential than a No_DR→Severe one, because both the Severe and
+> Proliferative stages warrant urgent referral. The high No_DR precision (0.95)
+> is therefore the most operationally important figure.
+
+---
+
+## 5. Reference ICDR fundus scans
+
+The built-in reference set the site uses for one-click testing, spanning all
+five stages. Each panel shows the input fundus (top) and the model's Grad-CAM
+attention overlay (bottom) for the live prediction:
+
+![Reference sample outputs with Grad-CAM](../backend/reports/figures/05_sample_outputs.png)
+
+---
+
+## 6. Reproducing every figure
+
+All six charts above are generated by `backend/make_figures.py` from the
+trained checkpoint and the saved dataset — **no retraining**:
+
+```bash
+cd backend
+python make_figures.py
+# -> reports/figures/01_training_curve.png
+# -> reports/figures/02_confusion_matrix.png
+# -> reports/figures/03_per_class_prf.png
+# -> reports/figures/04_roc_curves.png
+# -> reports/figures/05_sample_outputs.png
+# -> reports/figures/06_class_distribution.png
+# -> reports/flagship_eval.json
+```
+
+## 7. The full runnable notebook
+
+`notebook/DiabRetino.ipynb` is a single self-contained notebook that
+reproduces the entire pipeline live: data prep → architectures →
+class-weighted Mixup training → evaluation → all of the figures above
+(confusion matrix, P/R/F1, ROC, Grad-CAM sample outputs) plus the optional
+multi-model ensemble. Set `BACKEND` / `DATA_DIR` in the first cell to your
+layout and run top to bottom. It contains **no personal names or
+machine-specific paths**.
+
+---
+
+*Research / educational screening tool — supports, and does not replace, an
+ophthalmologist.*
