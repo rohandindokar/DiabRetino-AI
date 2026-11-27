@@ -80,14 +80,16 @@ def main():
     ])
 
     # ---- plain single-view inference over the held-out val (matches regen) ----
-    imgs, labels = [], []
+    imgs, pils, labels = [], [], []
     for _, row in val_df.iterrows():
         p = TRAIN_IMAGES / f"{row['id_code']}.png"
         if not p.exists():
             p = TRAIN_IMAGES / f"{row['id_code']}.jpg"
         if not p.exists():
             continue
-        imgs.append(tfm(Image.open(p).convert("RGB")))
+        pil = Image.open(p).convert("RGB")
+        pils.append(pil)
+        imgs.append(tfm(pil))
         labels.append(int(row["diagnosis"]))
     tensor = torch.stack(imgs).to(device)
     with torch.no_grad():
@@ -229,6 +231,132 @@ def main():
     ax.set_ylim(0, max(ys) * 1.25)
     fig.tight_layout(); fig.savefig(FIG / "06_class_distribution.png"); plt.close(fig)
     print("[+] 06_class_distribution.png")
+
+    # ---- Figure 07: precision-recall curves (one-vs-rest) ----
+    from sklearn.metrics import precision_recall_curve, average_precision_score
+    fig, ax = plt.subplots(figsize=(6.2, 5.2))
+    aps = []
+    for c in range(NUM_CLASSES):
+        prec_v, rec_v, _ = precision_recall_curve((y_true == c).astype(int), probs[:, c])
+        ap = average_precision_score((y_true == c).astype(int), probs[:, c])
+        aps.append(ap)
+        ax.plot(rec_v, prec_v, color=CLASS_COLORS[c], lw=2,
+                label=f"{CLASS_NAMES[c].replace('_', ' ')}  AP={ap:.3f}")
+    ax.set_xlabel("Recall"); ax.set_ylabel("Precision")
+    ax.set_title(f"Precision-recall curves (one-vs-rest)\n"
+                 f"macro avg. precision = {np.mean(aps):.3f}")
+    ax.legend(loc="lower left", fontsize=9, frameon=False)
+    ax.set_xlim(0, 1); ax.set_ylim(0, 1.05)
+    fig.tight_layout(); fig.savefig(FIG / "07_precision_recall_curves.png"); plt.close(fig)
+    print("[+] 07_precision_recall_curves.png")
+
+    # ---- Figure 08: calibration (reliability) diagram ----
+    from sklearn.calibration import calibration_curve
+    fig, ax = plt.subplots(figsize=(5.4, 5.0))
+    for c in range(NUM_CLASSES):
+        prob_val, frac_pos = calibration_curve(
+            (y_true == c).astype(int), probs[:, c], n_bins=10, strategy="quantile")
+        ax.plot(frac_pos, prob_val, color=CLASS_COLORS[c], lw=2,
+                marker="o", ms=4, label=CLASS_NAMES[c].replace("_", " "))
+    ax.plot([0, 1], [0, 1], color="#6b7280", ls="--", lw=1.5, label="Perfectly calibrated")
+    ax.set_xlabel("Mean predicted probability")
+    ax.set_ylabel("Observed frequency of positive class")
+    ax.set_title("Calibration - one-vs-rest\n(diagonal = well-calibrated)")
+    ax.legend(loc="lower right", fontsize=8, frameon=False)
+    ax.set_xlim(0, 1); ax.set_ylim(0, 1)
+    fig.tight_layout(); fig.savefig(FIG / "08_calibration_curves.png"); plt.close(fig)
+    print("[+] 08_calibration_curves.png")
+
+    # ---- Figure 09: confidence analysis - accuracy binned by confidence ----
+    conf = probs.max(1)
+    pred_correct = (y_pred == y_true).astype(int)
+    bins = [0.0, 0.2, 0.4, 0.6, 0.8, 1.0]
+    fig, ax = plt.subplots(figsize=(7, 4.2))
+    edges = np.array(bins)
+    acc_bins, cnt_bins = [], []
+    for b in range(len(bins) - 1):
+        in_bin = (conf >= bins[b]) & (conf < bins[b + 1])
+        n = int(in_bin.sum())
+        acc_bins.append(float(pred_correct[in_bin].mean()) if n else 0.0)
+        cnt_bins.append(n)
+    xs = np.arange(len(bins) - 1)
+    ax.bar(xs, acc_bins, color=["#38bdf8", "#6366f1", "#a855f7",
+                                "#f97316", "#ef4444"], alpha=0.85,
+           width=0.6, label="Accuracy in confidence bin")
+    for i, (a, n) in enumerate(zip(acc_bins, cnt_bins)):
+        ax.text(i, a + 0.02, f"{a*100:.0f}%\n(n={n})", ha="center",
+                fontsize=8, color="#111827")
+    ax.set_xticks(xs, [f"{int(bins[i]*100)}-{int(bins[i+1]*100)}%"
+                       for i in range(len(bins) - 1)])
+    ax.set_ylabel("Accuracy"); ax.set_xlabel("Max predicted probability bin")
+    ax.set_ylim(0, 1.12)
+    ax.set_title("Accuracy vs. model confidence\n(does the model know what it knows?)")
+    ax.legend(frameon=False, fontsize=9)
+    fig.tight_layout(); fig.savefig(FIG / "09_confidence_analysis.png"); plt.close(fig)
+    print("[+] 09_confidence_analysis.png")
+
+    # ---- Figure 10: error case study - top misclassifications + Grad-CAM ----
+    wrong = np.argsort(pred_correct)   # errors first
+    show = wrong[:4]
+    fig, axes = plt.subplots(2, 4, figsize=(13, 5.6))
+    fig.patch.set_facecolor("#0b1220")
+    for i, idx in enumerate(show):
+        pil = pils[idx]
+        img_t = tfm_single(pil).unsqueeze(0).to(device)
+        with torch.no_grad():
+            sp = torch.softmax(model(img_t), 1)[0].cpu().numpy()
+        pred_i = int(np.argmax(sp)); true_i = int(y_true[idx])
+        arts = generate_attention_artifacts(model, model.get_last_conv_layer(),
+                                             img_t, pil, pred_i)
+        overlay = Image.open(io.BytesIO(
+            base64.b64decode(arts["overlay_base64"].split(",", 1)[1])))
+        axes[0, i].imshow(pil)
+        axes[0, i].set_title(
+            f"actual={short_label(CLASS_NAMES[true_i])}\npred={short_label(CLASS_NAMES[pred_i])}",
+            color="white", fontsize=9, pad=4)
+        axes[1, i].imshow(overlay)
+        axes[1, i].set_title(
+            f"conf {sp[pred_i]*100:.0f}%  (rank {true_i + 1} = {sp[true_i]*100:.0f}%)",
+            color="white", fontsize=8, pad=4)
+        for axc in (axes[0, i], axes[1, i]):
+            axc.set_facecolor("#111827"); axc.axis("off")
+    axes[0, 0].set_ylabel("Fundus input", color="#e6edf5", fontsize=11)
+    axes[1, 0].set_ylabel("Grad-CAM overlay", color="#e6edf5", fontsize=11)
+    fig.suptitle(
+        f"Error case study - 4 lowest-ranked true labels  "
+        f"({int(wrong.sum())} of {len(wrong)} held-out misclassified)",
+        color="#e6edf5", fontsize=12, fontweight="bold")
+    fig.tight_layout(); fig.savefig(FIG / "10_error_case_study.png"); plt.close(fig)
+    print("[+] 10_error_case_study.png")
+
+    # ---- Figure 11: probability distributions on the reference scans ----
+    sdir = REPORTS_DIR.parent / "app" / "samples"
+    ref_files = [
+        ("stage_0_no_dr.png", 0, "No DR"), ("stage_1_mild.png", 1, "Mild"),
+        ("stage_2_moderate.png", 2, "Moderate"), ("stage_3_severe.png", 3, "Severe"),
+        ("stage_4_proliferative.png", 4, "Proliferative"),
+    ]
+    fig, axes = plt.subplots(1, 5, figsize=(15, 4.2), sharey=True)
+    for i, (fn, expected, label) in enumerate(ref_files):
+        p = sdir / fn
+        pil = Image.open(p).convert("RGB")
+        with torch.no_grad():
+            sp = torch.softmax(
+                model(tfm_single(pil).unsqueeze(0).to(device)), 1)[0].cpu().numpy()
+        xx = np.arange(NUM_CLASSES)
+        axes[i].bar(xx, sp, color=CLASS_COLORS, alpha=0.9, width=0.6)
+        axes[i].bar(xx[expected], sp[expected], color="white", width=0.6,
+                    hatch="//", edgecolor="#111827")  # highlight the true stage
+        axes[i].set_xticks(xx, [short_label(c) for c in CLASS_NAMES], fontsize=8)
+        axes[i].set_title(f"{label}\nactual={expected}  pred={int(np.argmax(sp))}",
+                          fontsize=9, fontweight="bold")
+        axes[i].set_ylim(0, 1.0)
+        axes[i].grid(alpha=0.25, axis="y")
+    axes[0].set_ylabel("Predicted probability")
+    fig.suptitle("5-class probability distribution on each reference scan "
+                 "(hatched = true stage)", fontsize=12, fontweight="bold", y=1.02)
+    fig.tight_layout(); fig.savefig(FIG / "11_reference_probabilities.png"); plt.close(fig)
+    print("[+] 11_reference_probabilities.png")
 
     # ---- headline numbers for the report ----
     headline = {
